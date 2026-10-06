@@ -203,7 +203,10 @@ func (m Model) handleVisual(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveSelection(len(m.msgs))
 		m.vp.GotoBottom()
 	case "g":
-		m.pendingG = true
+		m.pendingG = true // gg still goes to the top
+		if sel.QuotedID != "" {
+			return m.jumpToQuoted(sel)
+		}
 	case "enter":
 		return m.startReply(sel)
 	case "p":
@@ -245,6 +248,79 @@ func (m Model) handleVisual(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		})
 	}
 	return m, nil
+}
+
+// ---------- jump to the replied-to message ----------
+
+// quotedLoadedMsg brings the history around a replied-to message that wasn't
+// loaded yet.
+type quotedLoadedMsg struct {
+	chat, id string
+	msgs     []messages.Message
+	err      error
+}
+
+// jumpToQuoted selects the message sel replies to (g in visual mode),
+// loading older history if it isn't on screen.
+func (m Model) jumpToQuoted(sel messages.Message) (tea.Model, tea.Cmd) {
+	if m.current != nil && sel.ChatId != "" && sel.ChatId != m.current.JID {
+		m.notice, m.noticeErr = "the original is in another chat", true
+		return m, nil
+	}
+	for i, msg := range m.msgs {
+		if msg.Id == sel.QuotedID {
+			m.selectAt(i)
+			return m, nil
+		}
+	}
+	if m.globalSearcher == nil || m.current == nil {
+		m.notice, m.noticeErr = "the original message isn't loaded", true
+		return m, nil
+	}
+	m.notice, m.noticeErr = "Finding the original…", false
+	gs, chat, id := m.globalSearcher, m.current.JID, sel.QuotedID
+	return m, func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		msgs, err := gs.LoadAround(ctx, chat, id)
+		return quotedLoadedMsg{chat: chat, id: id, msgs: msgs, err: err}
+	}
+}
+
+// showQuoted selects the original once its history has loaded.
+func (m Model) showQuoted(r quotedLoadedMsg) (tea.Model, tea.Cmd) {
+	if m.current == nil || m.current.JID != r.chat {
+		return m, nil // left the chat meanwhile
+	}
+	idx := -1
+	for i, msg := range r.msgs {
+		if msg.Id == r.id {
+			idx = i
+		}
+	}
+	if r.err != nil || idx < 0 {
+		m.notice, m.noticeErr = "the original message isn't on this device (it's older than the synced history)", true
+		return m, nil
+	}
+	m.notice = ""
+	m.msgs = r.msgs
+	m.olderLoaded = true
+	m.mode = modeVisual
+	m.selectAt(idx)
+	return m, nil
+}
+
+// selectAt selects message i in visual mode and shows it in the middle of
+// the screen.
+func (m *Model) selectAt(i int) {
+	m.sel = i
+	m.refreshMessages(false)
+	for _, sp := range m.msgSpans {
+		if sp.idx == i {
+			m.vp.SetYOffset(max(sp.start-m.vp.Height/2, 0))
+			return
+		}
+	}
 }
 
 // ---------- reply ----------

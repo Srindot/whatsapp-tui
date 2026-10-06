@@ -89,6 +89,7 @@ you're at the bottom). Move with `j` `k`, `gg` (oldest) and `G` (newest), then:
 |---|---|
 | `enter` | reply |
 | `p` | reply privately to a group member |
+| `g` | on a reply: jump to the message it replies to (loads older history if needed) |
 | `r` | react: `1`–`6` quick emoji, `x` removes, or type any emoji + `enter` |
 | `e` | edit your message: it opens in the input box; `enter` saves, `esc` cancels (text messages, first 15 minutes) |
 | `f` | forward: type to filter chats, `space` picks several, `enter` sends |

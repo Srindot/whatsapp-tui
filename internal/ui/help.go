@@ -59,6 +59,7 @@ var helpSections = []struct {
 		{"esc", "back to normal mode"},
 	}},
 	{"Visual (v)", [][2]string{
+		{"g", "on a reply: go to the message it replies to"},
 		{"j k · gg G", "select another message"},
 		{"enter", "reply"},
 		{"p", "reply privately (groups)"},

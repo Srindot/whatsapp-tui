@@ -96,8 +96,11 @@ type Model struct {
 	draft   string            // what was typed before the edit started
 	info    *infoState        // chat info panel, nil when closed
 
-	search   *chatSearch // active in-chat search, nil when none
-	searcher Searcher
+	search *chatSearch // active in-chat search, nil when none
+	// olderLoaded: history older than the latest screen was loaded (g jumped
+	// to an old original); kept until the chat is reopened
+	olderLoaded bool
+	searcher    Searcher
 
 	global         *globalSearch // search-all-messages screen, nil when closed
 	globalSearcher GlobalSearcher
@@ -459,6 +462,7 @@ func (m *Model) openChat(c *messages.Conversation) tea.Cmd {
 		m.search = nil
 		m.compose.SetHeight(1)
 	}
+	m.olderLoaded = false // reopening starts at the newest again
 	// always open at the first unread message, or else the newest
 	m.unreadFor, m.unreadCount, m.unreadID = "", 0, ""
 	if c.Unread > 0 {
@@ -679,6 +683,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyGlobalHits(msg)
 	case openHitMsg:
 		return m.showHit(msg)
+	case quotedLoadedMsg:
+		return m.showQuoted(msg)
 	case infoMsg:
 		if m.info != nil && m.info.conv.JID == msg.jid {
 			m.info.loading, m.info.data, m.info.err, m.info.picture = false, msg.data, msg.err, msg.picture
@@ -730,8 +736,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s, ok := m.selected(); ok {
 			selID = s.Id
 		}
-		if m.search != nil && len(msg) < len(m.msgs) {
-			return m, nil // keep the older messages a search loaded
+		if (m.search != nil || m.olderLoaded) && len(msg) < len(m.msgs) {
+			return m, nil // keep the older messages a search or a jump loaded
 		}
 		m.msgs = append([]messages.Message(nil), msg...)
 		m.sel = len(m.msgs) - 1
