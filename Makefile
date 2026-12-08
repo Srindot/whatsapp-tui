@@ -4,6 +4,7 @@
 #                   the binary, plus a launcher entry (rofi, app menus) and icon
 #   make uninstall  remove it again
 #   make test       run the tests
+#   make demo       try the interface on made-up chats (no account needed)
 #
 # The launcher opens it in TERMINAL (default kitty): make install TERMINAL=alacritty
 
@@ -14,7 +15,7 @@ APPDIR   := $(PREFIX)/share/applications
 ICONDIR  := $(PREFIX)/share/icons/hicolor/scalable/apps
 BIN      := whatsapp-tui
 
-.PHONY: build install uninstall test clean
+.PHONY: build install uninstall test demo clean
 
 build:
 	go build -o $(BIN) .
@@ -44,6 +45,9 @@ uninstall:
 
 test:
 	go test ./...
+
+demo:
+	go run ./cmd/demo
 
 clean:
 	rm -f $(BIN)

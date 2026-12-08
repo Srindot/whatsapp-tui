@@ -49,7 +49,12 @@ func (sm *SessionManager) getConnection() (*whatsmeow.Client, error) {
 		dbPath := config.GetSessionFilePath() + ".db"
 		// T-2: Use verbose logger when debug mode is enabled.
 		logger := sm.logger()
-		container, err := sqlstore.New(context.Background(), "sqlite3", "file:"+dbPath+"?_foreign_keys=on", logger)
+		// WAL: whatsmeow writes keys several times per message it decrypts;
+		// in SQLite's default mode each write waited ~6 ms on the disk and
+		// writers locked each other out, which made catching up after being
+		// offline take minutes. busy_timeout waits instead of failing.
+		container, err := sqlstore.New(context.Background(), "sqlite3",
+			"file:"+dbPath+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000", logger)
 		if err != nil {
 			return nil, fmt.Errorf("failed to connect to database: %v", err)
 		}

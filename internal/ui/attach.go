@@ -14,13 +14,14 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Srindot/whatsapp-tui/internal/clipboard"
+	"github.com/Srindot/whatsapp-tui/internal/messages"
 	"github.com/Srindot/whatsapp-tui/internal/termimg"
 )
 
 // Sender sends media; *messages.SessionManager implements it.
 type Sender interface {
-	SendImage(ctx context.Context, chat string, data []byte, caption string) error
-	SendDocument(ctx context.Context, chat, path, caption string) error
+	SendImage(ctx context.Context, chat string, data []byte, caption string, quoted *messages.Message) error
+	SendDocument(ctx context.Context, chat, path, caption string, quoted *messages.Message) error
 }
 
 // Clipboard reads the system clipboard; swappable for tests.
@@ -142,7 +143,9 @@ func (m *Model) attachmentsChanged() {
 
 // sendAttachments sends every queued attachment in order; the caption goes
 // with the first one (the rest are sent without, like on the phone).
-func (m Model) sendAttachments(caption string) tea.Cmd {
+// sendAttachments sends the attached files; the first carries the caption
+// and, when quoted isn't nil, the reply.
+func (m Model) sendAttachments(caption string, quoted *messages.Message) tea.Cmd {
 	if m.sender == nil || m.current == nil || len(m.attachments) == 0 {
 		return nil
 	}
@@ -151,21 +154,21 @@ func (m Model) sendAttachments(caption string) tea.Cmd {
 		var errs []error
 		for i, a := range atts {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-			c := ""
+			c, q := "", (*messages.Message)(nil)
 			if i == 0 {
-				c = caption
+				c, q = caption, quoted
 			}
 			var err error
 			switch {
 			case a.image && a.data != nil:
-				err = s.SendImage(ctx, chat, a.data, c)
+				err = s.SendImage(ctx, chat, a.data, c, q)
 			case a.image:
 				var data []byte
 				if data, err = os.ReadFile(a.path); err == nil {
-					err = s.SendImage(ctx, chat, data, c)
+					err = s.SendImage(ctx, chat, data, c, q)
 				}
 			default:
-				err = s.SendDocument(ctx, chat, a.path, c)
+				err = s.SendDocument(ctx, chat, a.path, c, q)
 			}
 			cancel()
 			if err != nil {

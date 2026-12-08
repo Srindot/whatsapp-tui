@@ -184,8 +184,12 @@ func (sm *SessionManager) processHistorySync(data *waHistorySync.HistorySync) {
 		var latestPreview string
 		var latestMsgTs int64
 
-		for _, histMsg := range conv.GetMessages() {
-			webMsg := histMsg.GetMessage()
+		// WhatsApp sends history newest first; store it oldest first, so
+		// messages sent within the same second keep their order (the
+		// insertion order breaks timestamp ties).
+		hist := conv.GetMessages()
+		for i := len(hist) - 1; i >= 0; i-- {
+			webMsg := hist[i].GetMessage()
 			if webMsg == nil {
 				continue
 			}
@@ -193,6 +197,13 @@ func (sm *SessionManager) processHistorySync(data *waHistorySync.HistorySync) {
 			evt, err := client.ParseWebMessage(chatJID, webMsg)
 			if err != nil {
 				continue
+			}
+			if sm.handlePollVote(context.Background(), evt) {
+				continue
+			}
+			sm.storePollKey(evt.Info, evt.Message)
+			if len(webMsg.GetPollUpdates()) > 0 {
+				sm.storeHistoryVotes(context.Background(), chatJID, evt.Info.ID, webMsg.GetPollUpdates())
 			}
 			sm.canonicalSource(context.Background(), &evt.Info.MessageSource)
 			// Reactions to this message, then reaction messages themselves.

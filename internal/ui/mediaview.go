@@ -118,6 +118,10 @@ func (m Model) handleMediaView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openMessage(sel)
 	case "s":
 		return m, m.downloadMessage(m.view.msg)
+	case "S":
+		sel := m.view.msg
+		m.view = nil
+		return m.askSaveAs(sel)
 	}
 	return m, nil
 }

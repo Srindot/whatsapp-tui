@@ -90,6 +90,24 @@ func (md *MessageDatabase) InitWithDB(db *sql.DB) error {
 		return fmt.Errorf("failed to create reactions table: %w", err)
 	}
 
+	// Each person's latest vote per poll (options as SHA-256 hex, as votes
+	// name them; "" voter is you), and the addresses each poll arrived with.
+	if _, err := md.db.Exec(`
+	CREATE TABLE IF NOT EXISTS poll_votes (
+		poll_id TEXT,
+		voter TEXT,
+		options TEXT,
+		timestamp INTEGER,
+		PRIMARY KEY (poll_id, voter)
+	);
+	CREATE TABLE IF NOT EXISTS poll_keys (
+		poll_id TEXT PRIMARY KEY,
+		chat TEXT,
+		sender TEXT
+	)`); err != nil {
+		return fmt.Errorf("failed to create poll tables: %w", err)
+	}
+
 	return nil
 }
 
@@ -187,7 +205,7 @@ func (md *MessageDatabase) GetMessages(chatId string) ([]Message, error) {
 	if md.db == nil {
 		return nil, fmt.Errorf("database not initialized")
 	}
-	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages WHERE chat_id = ? ORDER BY timestamp ASC`, chatId)
+	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages WHERE chat_id = ? ORDER BY timestamp ASC, rowid ASC`, chatId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query messages: %w", err)
 	}
@@ -215,13 +233,13 @@ func (md *MessageDatabase) SearchMessages(chatId, keyword string, limit int) ([]
 			SELECT `+msgColumns+`
 			FROM messages
 			WHERE chat_id = ? AND text LIKE ? ESCAPE '\'
-			ORDER BY timestamp DESC LIMIT ?`, chatId, likePattern, limit)
+			ORDER BY timestamp DESC, rowid DESC LIMIT ?`, chatId, likePattern, limit)
 	} else {
 		rows, err = md.db.Query(`
 			SELECT `+msgColumns+`
 			FROM messages
 			WHERE text LIKE ? ESCAPE '\'
-			ORDER BY timestamp DESC LIMIT ?`, likePattern, limit)
+			ORDER BY timestamp DESC, rowid DESC LIMIT ?`, likePattern, limit)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to search messages: %w", err)
@@ -241,7 +259,7 @@ func (md *MessageDatabase) GetMessagesPaginated(chatId string, beforeTimestamp u
 		SELECT `+msgColumns+`
 		FROM messages
 		WHERE chat_id = ? AND timestamp < ?
-		ORDER BY timestamp DESC LIMIT ?`, chatId, beforeTimestamp, limit)
+		ORDER BY timestamp DESC, rowid DESC LIMIT ?`, chatId, beforeTimestamp, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query paginated messages: %w", err)
 	}
@@ -285,9 +303,9 @@ func (md *MessageDatabase) GetLatestMessages(chatId string, limit int) ([]Messag
 		return nil, fmt.Errorf("database not initialized")
 	}
 	// Reactions used to be stored as "[REACTION] …" messages; skip those.
-	rows, err := md.db.Query(`SELECT * FROM (
-		SELECT `+msgColumns+` FROM messages WHERE chat_id = ? AND text NOT LIKE '[REACTION]%'
-		ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ASC`, chatId, limit)
+	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages WHERE rowid IN (
+		SELECT rowid FROM messages WHERE chat_id = ? AND text NOT LIKE '[REACTION]%'
+		ORDER BY timestamp DESC, rowid DESC LIMIT ?) ORDER BY timestamp ASC, rowid ASC`, chatId, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query latest messages: %w", err)
 	}
@@ -321,7 +339,7 @@ func (md *MessageDatabase) GetOldestMessage(chatId string) (Message, error) {
 		return Message{}, fmt.Errorf("database not initialized")
 	}
 	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages WHERE chat_id = ?
-		ORDER BY timestamp ASC LIMIT 1`, chatId)
+		ORDER BY timestamp ASC, rowid ASC LIMIT 1`, chatId)
 	if err != nil {
 		return Message{}, fmt.Errorf("failed to query oldest message: %w", err)
 	}
@@ -367,7 +385,7 @@ func (md *MessageDatabase) GetReactions(msgIDs []string) (map[string][]Reaction,
 			args[i] = id
 		}
 		rows, err := md.db.Query(`SELECT msg_id, sender, emoji FROM reactions WHERE msg_id IN (?`+
-			strings.Repeat(",?", len(batch)-1)+`) ORDER BY timestamp ASC`, args...)
+			strings.Repeat(",?", len(batch)-1)+`) ORDER BY timestamp ASC, rowid ASC`, args...)
 		if err != nil {
 			return out, fmt.Errorf("failed to query reactions: %w", err)
 		}
@@ -452,10 +470,10 @@ func (md *MessageDatabase) GetMessagesFrom(chatId string, from uint64, limit int
 	if md.db == nil {
 		return nil, fmt.Errorf("database not initialized")
 	}
-	rows, err := md.db.Query(`SELECT * FROM (
-		SELECT `+msgColumns+` FROM messages
+	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages WHERE rowid IN (
+		SELECT rowid FROM messages
 		WHERE chat_id = ? AND timestamp >= ? AND text NOT LIKE '[REACTION]%'
-		ORDER BY timestamp DESC LIMIT ?) ORDER BY timestamp ASC`, chatId, from, limit)
+		ORDER BY timestamp DESC, rowid DESC LIMIT ?) ORDER BY timestamp ASC, rowid ASC`, chatId, from, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query messages: %w", err)
 	}
@@ -471,7 +489,7 @@ func (md *MessageDatabase) GetMessagesWindow(chatId string, from uint64, limit i
 	}
 	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages
 		WHERE chat_id = ? AND timestamp >= ? AND text NOT LIKE '[REACTION]%'
-		ORDER BY timestamp ASC LIMIT ?`, chatId, from, limit)
+		ORDER BY timestamp ASC, rowid ASC LIMIT ?`, chatId, from, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query messages: %w", err)
 	}
@@ -487,7 +505,7 @@ func (md *MessageDatabase) GetRecentMedia(mediaType string, limit int) ([]Messag
 	}
 	rows, err := md.db.Query(`SELECT `+msgColumns+` FROM messages
 		WHERE media_type = ? AND media IS NOT NULL
-		ORDER BY timestamp DESC LIMIT ?`, mediaType, limit)
+		ORDER BY timestamp DESC, rowid DESC LIMIT ?`, mediaType, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query media: %w", err)
 	}
@@ -602,4 +620,61 @@ func (md *MessageDatabase) DeleteChat(chat string) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// SetPollVote stores voter's choice in a poll, unless a newer one is stored.
+func (md *MessageDatabase) SetPollVote(pollID, voter string, hashes []string, ts int64) error {
+	_, err := md.db.Exec(`
+	INSERT INTO poll_votes (poll_id, voter, options, timestamp) VALUES (?, ?, ?, ?)
+	ON CONFLICT(poll_id, voter) DO UPDATE SET options = excluded.options, timestamp = excluded.timestamp
+	WHERE excluded.timestamp >= poll_votes.timestamp`,
+		pollID, voter, strings.Join(hashes, ","), ts)
+	return err
+}
+
+// GetPollVotes returns poll id -> voter -> chosen option hashes.
+func (md *MessageDatabase) GetPollVotes(pollIDs []string) (map[string]map[string][]string, error) {
+	out := map[string]map[string][]string{}
+	if len(pollIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(pollIDs))
+	for i, id := range pollIDs {
+		args[i] = id
+	}
+	rows, err := md.db.Query(`SELECT poll_id, voter, options FROM poll_votes WHERE poll_id IN (?`+
+		strings.Repeat(",?", len(pollIDs)-1)+`)`, args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, voter, opts string
+		if err := rows.Scan(&id, &voter, &opts); err != nil {
+			return out, err
+		}
+		if opts == "" {
+			continue // vote withdrawn
+		}
+		if out[id] == nil {
+			out[id] = map[string][]string{}
+		}
+		out[id][voter] = strings.Split(opts, ",")
+	}
+	return out, rows.Err()
+}
+
+// SetPollKey stores the chat and sender JIDs a poll arrived with.
+func (md *MessageDatabase) SetPollKey(pollID, chat, sender string) error {
+	_, err := md.db.Exec(`INSERT OR REPLACE INTO poll_keys (poll_id, chat, sender) VALUES (?, ?, ?)`, pollID, chat, sender)
+	return err
+}
+
+// GetPollKey returns what SetPollKey stored, or empty strings.
+func (md *MessageDatabase) GetPollKey(pollID string) (chat, sender string, err error) {
+	err = md.db.QueryRow(`SELECT chat, sender FROM poll_keys WHERE poll_id = ?`, pollID).Scan(&chat, &sender)
+	if err == sql.ErrNoRows {
+		err = nil
+	}
+	return
 }

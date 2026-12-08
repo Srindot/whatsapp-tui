@@ -98,12 +98,12 @@ func (sm *SessionManager) contactName(ctx context.Context, jid types.JID) string
 // fetchAppState does a full sync of an app state collection. If the local
 // copy is corrupted ("mismatching LTHash", which stops all its updates:
 // archive, pin, read on the phone) it's dropped and fetched fresh.
-func (sm *SessionManager) fetchAppState(ctx context.Context, name appstate.WAPatchName) error {
+func (sm *SessionManager) fetchAppState(ctx context.Context, name appstate.WAPatchName, full bool) error {
 	client := sm.getClient()
 	if client == nil {
 		return errors.New("not connected")
 	}
-	err := client.FetchAppState(ctx, name, true, false)
+	err := client.FetchAppState(ctx, name, full, false)
 	if err == nil || !errors.Is(err, appstate.ErrMismatchingLTHash) {
 		return err
 	}
@@ -192,15 +192,19 @@ func (sm *SessionManager) syncContacts() {
 	if client == nil {
 		return
 	}
-	// Archived and pinned chats live in regular_low, which may never have
-	// synced either; a full sync replays them as Archive/Pin events.
-	// regular_low also carries "chat read on the phone"
-	if err := sm.fetchAppState(ctx, appstate.WAPatchRegularLow); err != nil {
+	// Only what changed since the last run (whatsmeow does a full sync when
+	// there's none yet). A full sync each start replayed every contact,
+	// archive, pin and read state, and held up live updates meanwhile.
+	// Archived and pinned chats, and "chat read on the phone", are in
+	// regular_low.
+	if err := sm.fetchAppState(ctx, appstate.WAPatchRegularLow, false); err != nil {
 		sm.debugf("archive/pin/read sync failed: %v", err)
 	} else {
 		sm.debugf("archive/pin/read sync done")
 	}
-	if err := sm.fetchAppState(ctx, appstate.WAPatchCriticalUnblockLow); err != nil {
+	// Saved names: in full only while none came through (the phone sends
+	// the keys late after pairing, so the first sync can miss them).
+	if err := sm.fetchAppState(ctx, appstate.WAPatchCriticalUnblockLow, !sm.haveSavedNames(ctx)); err != nil {
 		sm.debugf("contact sync failed: %v", err)
 		sm.mu.Lock()
 		sm.contactsSynced = false // retry on the next connect
@@ -209,4 +213,22 @@ func (sm *SessionManager) syncContacts() {
 	}
 	sm.debugf("contact sync done")
 	sm.refreshNames(ctx)
+}
+
+// haveSavedNames reports whether any contact has a name saved on the phone.
+func (sm *SessionManager) haveSavedNames(ctx context.Context) bool {
+	client := sm.getClient()
+	if client == nil || client.Store == nil || client.Store.Contacts == nil {
+		return false
+	}
+	contacts, err := client.Store.Contacts.GetAllContacts(ctx)
+	if err != nil {
+		return false
+	}
+	for _, c := range contacts {
+		if c.FullName != "" || c.FirstName != "" {
+			return true
+		}
+	}
+	return false
 }

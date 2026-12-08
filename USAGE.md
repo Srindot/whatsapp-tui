@@ -72,6 +72,18 @@ it), `ctrl+←` / `ctrl+→` jump a word, `ctrl+backspace` deletes one, `home` /
   `alt+enter` / `ctrl+j` anywhere.
 - **Formatting** shows like on the phone: `*bold*`, `_italic_`, `~strike~`,
   `` `code` ``, `> quote`, `- lists`.
+- **Emoji by name:** type `:` and a name, like `:cry`, and matching emoji pop
+  up above the box; `tab` (or `enter`) picks, `ctrl+n`/`ctrl+p` move, `esc`
+  closes. Finish the name with a colon (`:cry:`) or a space (`:cry `) and it
+  turns into 😢 by itself. The names are the ones GitHub and Slack use
+  (`:joy:` 😂, `:heart:` ❤️, `:+1:` 👍, `:fire:` 🔥, `:sob:` 😭 …), and the
+  list also finds emoji by what they show (`:sad` finds 😢).
+- **Emoji panel:** `ctrl+e` (while typing, or in a chat) opens every emoji
+  above the box, starting with the ones you used lately. Type to search,
+  arrows move, `tab` goes through the categories, `enter` puts the emoji in
+  your message, `esc` closes.
+- **Stickers & GIFs while typing:** `ctrl+s` opens the tray (`s` in normal
+  mode does too).
 - **Mentions:** in a group, type `@` and a member list pops up; `tab` picks,
   `ctrl+n`/`ctrl+p` move. The person gets notified.
 - **@all** mentions everyone in the group (it's first in the list, or just
@@ -94,7 +106,8 @@ you're at the bottom). Move with `j` `k`, `gg` (oldest) and `G` (newest), then:
 | `e` | edit your message: it opens in the input box; `enter` saves, `esc` cancels (text messages, first 15 minutes) |
 | `f` | forward: type to filter chats, `space` picks several, `enter` sends |
 | `y` | copy the text and/or image |
-| `s` | save (download) to your download folder |
+| `s` | save (download) straight to your download folder |
+| `S` | save as: edit the folder and file name, `enter` saves (ending in `/` keeps the name; never overwrites) |
 | `d` | delete: `enter` for you, `e` for everyone (your messages, up to ~2½ days old) |
 | `space` | view the photo, sticker or GIF full screen; play a video |
 | `o` | open the photo/file in its app, or the message's link |
@@ -149,7 +162,9 @@ selected.
   screen (GIFs and animated stickers play in kitty); `esc` closes. Videos play
   in mpv (inside the terminal with mpv 0.36+, otherwise in its own window).
 - **Downloads** go to `~/Downloads`. `:download-dir` shows the folder,
-  `:download-dir ~/Pictures/wa` changes it.
+  `:download-dir ~/Pictures/wa` changes it. Media older than a few weeks is gone
+  from WhatsApp's servers: saving it asks the sender's phone to upload it
+  again, which works while that phone is online and still has the file.
 
 ## Message status
 
@@ -198,7 +213,32 @@ mouse            = true
 highlight_opacity = 0.8        ; kitty: see-through highlights, bubbles and status bar (1 = solid)
 chat_sidebar_width = 38
 qr_compact       = false       ; smaller login QR code
+
+[ai]
+enabled  = true                    ; local model via Ollama
+url      = http://127.0.0.1:11434
+model    = qwen2.5:3b              ; typing suggestions: small and quick
+draft_model = qwen2.5:7b           ; reply drafts: bigger writes better
+complete = true                    ; grey suggestions while typing
 ```
+
+## Local AI (Ollama)
+
+With [Ollama](https://ollama.com) running and a model pulled
+(`ollama pull qwen2.5:3b qwen2.5:7b`), whatsapp-tui helps you write. Everything runs on
+your machine, and nothing is sent unless you press `enter`.
+
+- **Suggestions while typing:** pause for a moment and the rest of the
+  sentence appears greyed out; `tab` takes it, any other key ignores it.
+- **Reply drafts:** in visual mode, `a` on someone's message asks what you
+  want to say. Type the gist in a few words ("sick, mark my proxy") and it
+  writes the message the way you text; `enter` alone lets it guess from the
+  chat, which is fine for acknowledgements but can't know your plans. The
+  draft opens in the input box as a reply to edit: `enter` sends it, `esc`
+  leaves it unsent, and `a` again (from visual mode) gives another one.
+
+Without Ollama the app works as usual; suggestions just don't appear. Turn
+them off with `complete = false`, or everything with `enabled = false`.
 
 ## When something's off
 

@@ -19,6 +19,7 @@ func (sm *SessionManager) setCurrentReceiver(id string) {
 	sm.mu.Lock()
 	sm.currentReceiver = id
 	sm.mu.Unlock()
+	sm.notifier.clear(id)
 	screen := sm.getMessages(id)
 	sm.uiHandler.NewScreen(screen)
 	go sm.autoBackfill(id)
@@ -144,14 +145,97 @@ func (sm *SessionManager) getChatName(jid types.JID) string {
 
 	// For groups, use the group name if available
 	if jid.Server == "g.us" {
-		groupInfo, err := client.GetGroupInfo(context.Background(), jid)
+		if name, ok := sm.cachedGroupName(jid); ok {
+			return name
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		groupInfo, err := client.GetGroupInfo(ctx, jid)
 		if err == nil && groupInfo.Name != "" {
+			sm.cacheGroupName(jid, groupInfo.Name)
 			return groupInfo.Name
 		}
 		return "Group Chat"
 	}
 
 	return sm.contactName(context.Background(), jid)
+}
+
+// quickChatName names a chat without waiting on the network: a group not
+// known yet is named in the background (see nameGroupLater). Incoming
+// messages are handled one at a time, and a server round trip per group
+// message made catching up after being offline take minutes.
+func (sm *SessionManager) quickChatName(jid types.JID) string {
+	if jid.Server != types.GroupServer {
+		return sm.contactName(context.Background(), jid)
+	}
+	if name, ok := sm.cachedGroupName(jid); ok {
+		return name
+	}
+	go sm.nameGroupLater(jid)
+	return "Group Chat"
+}
+
+// nameGroupLater fetches a new group's name and puts it on its chat.
+func (sm *SessionManager) nameGroupLater(jid types.JID) {
+	if sm.getClient() == nil {
+		return
+	}
+	name := sm.getChatName(jid)
+	if name == "Group Chat" {
+		return
+	}
+	sm.mu.Lock()
+	conv := sm.convByJID[jid.String()]
+	var c Conversation
+	if conv != nil && (conv.Name == "" || conv.Name == "Group Chat") {
+		conv.Name = name
+		c = *conv
+	}
+	sm.mu.Unlock()
+	if c.JID == "" {
+		return
+	}
+	if err := sm.db.UpsertConversation(c); err != nil {
+		sm.debugf("save group name: %v", err)
+	}
+	sm.scheduleListPush()
+}
+
+func (sm *SessionManager) cachedGroupName(jid types.JID) (string, bool) {
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	name, ok := sm.groupNames[jid.String()]
+	return name, ok
+}
+
+func (sm *SessionManager) cacheGroupName(jid types.JID, name string) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.groupNames == nil {
+		sm.groupNames = map[string]string{}
+	}
+	sm.groupNames[jid.String()] = name
+}
+
+// loadGroupNames fetches every group's name in one request.
+func (sm *SessionManager) loadGroupNames() {
+	client := sm.getClient()
+	if client == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	groups, err := client.GetJoinedGroups(ctx)
+	if err != nil {
+		sm.debugf("load group names: %v", err)
+		return
+	}
+	for _, g := range groups {
+		if g.Name != "" {
+			sm.cacheGroupName(g.JID, g.Name)
+		}
+	}
 }
 
 // getMessages retrieves all messages for one chat id.
@@ -166,6 +250,7 @@ func (sm *SessionManager) getMessages(wid string) []Message {
 	}
 	sm.resolveSenders(msgs)
 	sm.attachReactions(msgs)
+	sm.attachPolls(msgs)
 	sm.selfChatRead(wid, msgs)
 	sm.resolveMentions(msgs)
 	return msgs

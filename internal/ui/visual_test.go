@@ -27,6 +27,7 @@ type fakeActions struct {
 	mediaPath string
 	resent    []string
 	edits     []string // "msgID|text|mentions"
+	votes     []string // "pollID|option,option"
 	info      messages.ChatInfo
 }
 
@@ -460,9 +461,76 @@ func TestLinksInChatAndOpenWithO(t *testing.T) {
 	}
 }
 
+func (a *fakeActions) VotePoll(_ context.Context, m messages.Message, choice []string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.votes = append(a.votes, m.Id+"|"+strings.Join(choice, ","))
+	return nil
+}
+
 func (a *fakeActions) EditMessage(_ context.Context, m messages.Message, text string, mentions []string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.edits = append(a.edits, m.Id+"|"+text+"|"+strings.Join(mentions, ","))
 	return nil
+}
+
+func TestSaveAs(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "cached")
+	if err := os.WriteFile(src, []byte("photo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &fakeActions{mediaPath: src}
+	m := visualModel(t, a, fakeClip{})
+	m.msgs[0].Media, m.msgs[0].MediaType = []byte{1}, messages.MediaImage
+
+	// S on a message without media says so
+	m, _ = keys(t, m, "v", "S")
+	if m.saveAs != nil || !strings.Contains(m.notice, "no downloadable media") {
+		t.Fatalf("saveAs = %v, notice %q", m.saveAs, m.notice)
+	}
+
+	// a file name: copied there
+	m, _ = keys(t, m, "g", "g", "S")
+	if m.saveAs == nil || !strings.HasPrefix(m.cmdline.Prompt, "save as") {
+		t.Fatal("save as prompt not shown")
+	}
+	if v := stripANSI(m.View()); !strings.Contains(v, "save as:") {
+		t.Fatalf("prompt missing:\n%s", v)
+	}
+	want := filepath.Join(dir, "sub", "holiday.jpg")
+	m.cmdline.SetValue(want)
+	m, cmd := press(t, m, tea.KeyEnter)
+	m = drain(t, m, cmd)
+	if data, err := os.ReadFile(want); err != nil || string(data) != "photo" {
+		t.Fatalf("saved file: %q %v (notice %q)", data, err, m.notice)
+	}
+	if m.mode != modeVisual || m.saveAs != nil {
+		t.Fatalf("mode %d saveAs %v", m.mode, m.saveAs)
+	}
+
+	// it never overwrites
+	m, _ = keys(t, m, "S")
+	m.cmdline.SetValue(want)
+	m, cmd = press(t, m, tea.KeyEnter)
+	m = drain(t, m, cmd)
+	if !m.noticeErr || !strings.Contains(m.notice, "already exists") {
+		t.Fatalf("notice = %q", m.notice)
+	}
+
+	// a folder: saved into it under its own name
+	m, _ = keys(t, m, "S")
+	m.cmdline.SetValue(dir + "/")
+	m, cmd = press(t, m, tea.KeyEnter)
+	drain(t, m, cmd)
+	if len(a.saved) != 1 || a.saved[0] != "m1|"+dir {
+		t.Fatalf("saved = %v", a.saved)
+	}
+
+	// esc cancels
+	m, _ = keys(t, m, "S", "esc")
+	if m.saveAs != nil || m.mode != modeVisual {
+		t.Fatal("esc didn't cancel save as")
+	}
 }

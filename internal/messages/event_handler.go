@@ -17,12 +17,16 @@ import (
 
 type eventHandler struct {
 	sm *SessionManager
+
+	offlineStart time.Time // when the server began sending what was missed
 }
 
 func (eh *eventHandler) Handle(evt interface{}) {
 	switch v := evt.(type) {
 	case *events.Message:
 		eh.handleMessage(v)
+	case *events.MediaRetry:
+		gotMediaRetry(v)
 	case *events.Connected:
 		eh.sm.mu.Lock()
 		eh.sm.reconnecting = false
@@ -30,6 +34,7 @@ func (eh *eventHandler) Handle(evt interface{}) {
 		eh.sm.mu.Unlock()
 		eh.sm.StatusChannel <- StatusMsg{true, nil}
 		go eh.sm.syncContacts()
+		go eh.sm.loadGroupNames()
 	case *events.Contact, *events.PushName:
 		eh.sm.scheduleNameRefresh()
 	case *events.Receipt:
@@ -66,6 +71,14 @@ func (eh *eventHandler) Handle(evt interface{}) {
 		eh.sm.StatusChannel <- StatusMsg{false, nil}
 		reasonText := fmt.Sprintf("%v", v.Reason)
 		eh.sm.uiHandler.PrintText("Logged out: " + reasonText)
+	case *events.OfflineSyncPreview:
+		eh.offlineStart = time.Now()
+		eh.sm.debugf("catching up: %d messages, %d receipts, %d notifications, %d app changes missed",
+			v.Messages, v.Receipts, v.Notifications, v.AppDataChanges)
+	case *events.OfflineSyncCompleted:
+		if !eh.offlineStart.IsZero() {
+			eh.sm.debugf("caught up: %d events in %v", v.Count, time.Since(eh.offlineStart).Round(time.Millisecond))
+		}
 	case *events.HistorySync:
 		go eh.sm.processHistorySync(v.Data)
 	}
@@ -176,7 +189,13 @@ func extractMessageContent(msg *waE2E.Message) (text, preview string) {
 		return "[REACTION]", "[REACTION]"
 	}
 
-	// 10. Plain text (fallback — must come last)
+	// 10. Poll
+	if p := pollCreation(msg); p != nil {
+		t := "[POLL] " + p.GetName()
+		return t, truncatePreview(t)
+	}
+
+	// 11. Plain text (fallback — must come last)
 	if t := msg.GetConversation(); t != "" {
 		return t, truncatePreview(t)
 	}
@@ -222,15 +241,25 @@ func (eh *eventHandler) processIncomingMessage(evt *events.Message, text, previe
 		msg.Status = StatusSent // sent from your phone
 	}
 
+	// A copy WhatsApp re-sent (late receipt, retry, reconnect) is stored
+	// again but mustn't count as unread or notify a second time.
+	_, err := eh.sm.db.GetMessage(msg.Id)
+	duplicate := err == nil
+
 	// Persist message
 	if err := eh.sm.db.AddMessage(msg); err != nil {
 		eh.sm.uiHandler.PrintError(fmt.Errorf("failed to save message: %v", err))
 	}
 
-	// Resolve chat name BEFORE acquiring the write lock. getChatName()
-	// internally calls getClient() which acquires mu.RLock — calling it
-	// under mu.Lock would deadlock.
-	chatName := eh.sm.getChatName(evt.Info.Chat)
+	// Name a chat only when it's new (and never wait on the network for
+	// it), before taking the write lock: naming takes mu itself.
+	eh.sm.mu.RLock()
+	known := eh.sm.convByJID[chatJID] != nil
+	eh.sm.mu.RUnlock()
+	chatName := ""
+	if !known {
+		chatName = eh.sm.quickChatName(evt.Info.Chat)
+	}
 	mentionsMe := !evt.Info.IsFromMe && eh.sm.mentionsMe(evt.Message) // same: takes mu
 
 	// Update priority queue and conversation
@@ -244,7 +273,7 @@ func (eh *eventHandler) processIncomingMessage(evt *events.Message, text, previe
 			// writing in a chat (e.g. from your phone) means you've read it,
 			// as on the phone
 			conv.Unread, conv.Mentioned = 0, false
-		} else {
+		} else if !duplicate {
 			conv.Unread++
 		}
 		conv.Mentioned = conv.Mentioned || mentionsMe
@@ -284,17 +313,15 @@ func (eh *eventHandler) processIncomingMessage(evt *events.Message, text, previe
 	if isCurrent {
 		one := []Message{msg}
 		eh.sm.resolveMentions(one)
+		eh.sm.attachPolls(one)
 		eh.sm.uiHandler.NewMessage(one[0])
-	} else if !evt.Info.IsFromMe {
-		if timestamp > uint64(time.Now().Unix()-30) {
-			senderName := eh.getContactShort(evt.Info.Sender)
-			if senderName == "" {
-				senderName = "New Message"
-			}
-			if err := notify(senderName, text); err != nil {
-				eh.sm.uiHandler.PrintError(err)
-			}
+	} else if !evt.Info.IsFromMe && !duplicate && timestamp > uint64(time.Now().Unix()-30) &&
+		eh.sm.notifier.allow(chatJID, msg.Id, time.Now()) {
+		senderName := eh.getContactShort(evt.Info.Sender)
+		if senderName == "" {
+			senderName = "New Message"
 		}
+		eh.sm.notifier.show(senderName, text, eh.sm.uiHandler.PrintError)
 	}
 
 	// Update chat list ordering
@@ -303,6 +330,19 @@ func (eh *eventHandler) processIncomingMessage(evt *events.Message, text, previe
 
 // Handle incoming messages — dispatches to extractMessageContent then processIncomingMessage.
 func (eh *eventHandler) handleMessage(evt *events.Message) {
+	// messages are handled one at a time: a slow one holds up the rest
+	defer func(start time.Time) {
+		if d := time.Since(start); d > 250*time.Millisecond {
+			eh.sm.debugf("slow message %s in %s: %v", evt.Info.ID, evt.Info.Chat, d.Round(time.Millisecond))
+		}
+	}(time.Now())
+	// votes are encrypted for the addresses as received (often LIDs)
+	if eh.sm.handlePollVote(context.Background(), evt) {
+		eh.sm.canonicalSource(context.Background(), &evt.Info.MessageSource)
+		eh.sm.refreshIfOpen(evt.Info.Chat.String())
+		return
+	}
+	eh.sm.storePollKey(evt.Info, evt.Message)
 	eh.sm.canonicalSource(context.Background(), &evt.Info.MessageSource)
 	if r := evt.Message.GetReactionMessage(); r != nil {
 		eh.sm.handleReaction(evt.Info.Chat.String(), evt.Info.Sender, evt.Info.IsFromMe, r)

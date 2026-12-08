@@ -145,6 +145,9 @@ func (sm *SessionManager) fullPicture(ctx context.Context, client *whatsmeow.Cli
 // mediaFileName picks a file name for saving m's media, like the phone's
 // "IMG-20260929-WA0001.jpg" (with the message ID instead of a counter), or a
 // document's own name.
+// MediaFileName is the name a message's media is saved under.
+func MediaFileName(m Message) string { return mediaFileName(m) }
+
 func mediaFileName(m Message) string {
 	var pm waE2E.Message
 	_ = proto.Unmarshal(m.Media, &pm)

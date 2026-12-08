@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -89,12 +90,21 @@ type Model struct {
 	clip        Clipboard
 
 	actions Actions
-	sel     int               // selected message (visual mode), index into msgs
-	picker  bool              // reaction picker open
-	replyTo *messages.Message // message being replied to
-	editing *messages.Message // your message being edited (e in visual mode)
-	draft   string            // what was typed before the edit started
-	info    *infoState        // chat info panel, nil when closed
+	sel     int        // selected message (visual mode), index into msgs
+	picker  bool       // reaction picker open
+	vote    *voteState // poll vote panel, nil when closed
+
+	assistant  Assistant
+	completeOn bool
+	suggest    string            // greyed-out continuation of the typed text (tab accepts)
+	suggestSeq int               // bumped on every edit; stale suggestions are dropped
+	gist       bool              // asking what a reply draft should say
+	saveAs     *messages.Message // asking where to save this message's media (S)
+	lastDraft  string            // the last reply draft; a in visual mode may replace it
+	replyTo    *messages.Message // message being replied to
+	editing    *messages.Message // your message being edited (e in visual mode)
+	draft      string            // what was typed before the edit started
+	info       *infoState        // chat info panel, nil when closed
 
 	search *chatSearch // active in-chat search, nil when none
 	// olderLoaded: history older than the latest screen was loaded (g jumped
@@ -117,10 +127,14 @@ type Model struct {
 	pic      *pictureView // full-screen profile picture, nil when closed
 	pictures PictureSource
 
-	mentioner Mentioner
-	mention   *mentionPicker                    // "@name" picker, nil when closed
-	members   map[string][]messages.GroupMember // per group; nil entry = loading
-	chosen    []chosenMention                   // members picked into the message being written
+	mentioner  Mentioner
+	mention    *mentionPicker                    // "@name" picker, nil when closed
+	emojiSug   *emojiSuggest                     // ":name" emoji suggestions, nil when closed
+	emojiPan   *emojiPanel                       // ctrl+e emoji panel, nil when closed
+	recent     []string                          // emoji used lately, newest first
+	recentPath string                            // where they are saved ("" keeps them in memory)
+	members    map[string][]messages.GroupMember // per group; nil entry = loading
+	chosen     []chosenMention                   // members picked into the message being written
 
 	privacy         Privacy
 	privacyChecked  bool
@@ -160,6 +174,10 @@ type Options struct {
 	Mentioner      Mentioner      // group members for @mentions; may be nil
 	Pictures       PictureSource  // full-size profile pictures; may be nil
 	Deleter        Deleter        // deletes messages and chats; may be nil
+
+	Assistant      Assistant // local model for reply drafts; may be nil
+	RecentEmoji    string    // file for the emoji you used lately; "" keeps them in memory
+	CompleteTyping bool      // with Assistant: suggest how the message goes on
 }
 
 // Privacy reads WhatsApp privacy settings; *messages.SessionManager
@@ -213,6 +231,10 @@ func New(commands chan<- messages.Command, initial []*messages.Conversation, opt
 		mentioner:      opts.Mentioner,
 		pictures:       opts.Pictures,
 		deleter:        opts.Deleter,
+		assistant:      opts.Assistant,
+		recentPath:     opts.RecentEmoji,
+		recent:         loadRecentEmoji(opts.RecentEmoji),
+		completeOn:     opts.CompleteTyping,
 		members:        map[string][]messages.GroupMember{},
 		focused:        true, // until the terminal says otherwise
 	}
@@ -668,6 +690,13 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.notice, m.noticeErr = "Sent", false
 		}
 		return m, nil
+	case suggestTickMsg:
+		return m, m.askSuggestion(msg.seq)
+	case suggestionMsg:
+		m.showSuggestion(msg)
+		return m, nil
+	case draftMsg:
+		return m.showDraft(msg)
 	case actionDoneMsg:
 		if msg.err != nil {
 			m.notice, m.noticeErr = msg.err.Error(), true
@@ -777,7 +806,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case newMessageMsg:
 		if m.current != nil && msg.ChatId == m.current.JID {
 			atBottom := m.vp.AtBottom()
-			m.msgs = append(m.msgs, messages.Message(msg))
+			m.msgs = insertByTime(m.msgs, messages.Message(msg))
 			m.refreshMessages(atBottom)
 		}
 		return m, nil
@@ -862,7 +891,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleGlobalSearch(msg)
 	}
 	// files dragged onto the window arrive as a paste of their paths
-	if msg.Paste && !m.picker && (m.mode == modeNormal || m.mode == modeVisual || m.mode == modeInsert) {
+	if msg.Paste && !m.picker && !m.gist && m.saveAs == nil && (m.mode == modeNormal || m.mode == modeVisual || m.mode == modeInsert) {
 		if paths, ok := droppedFiles(string(msg.Runes)); ok {
 			if m.screen != screenChat || m.current == nil {
 				m.notice, m.noticeErr = "open a chat first, then drop the files on it", true
@@ -875,7 +904,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// ctrl+x drops the pasted image, else cancels the reply, in any mode
 	// that shows them (not while typing a command or search).
 	if key == "ctrl+x" && (len(m.attachments) > 0 || m.replyTo != nil || m.editing != nil) &&
-		(m.mode == modeNormal || m.mode == modeVisual || m.mode == modeInsert) && !m.picker {
+		(m.mode == modeNormal || m.mode == modeVisual || m.mode == modeInsert) && !m.picker && !m.gist && m.saveAs == nil {
 		switch {
 		case m.editing != nil:
 			m.cancelEdit()
@@ -1063,8 +1092,12 @@ func (m Model) handleMessagesPane(key string) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.compose.Focus(), m.paste())
 	case "a": // attach
 		return m, m.pickFiles()
-	case "s": // stickers & GIFs
+	case "s", "ctrl+s": // stickers & GIFs
 		return m, m.openStickers()
+	case "ctrl+e": // emoji panel, then type
+		m.mode = modeInsert
+		m.toggleEmojiPanel()
+		return m, m.compose.Focus()
 	case "v":
 		m.enterVisual()
 	case "/":
@@ -1088,6 +1121,14 @@ func (m Model) handleMessagesPane(key string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.emojiPan != nil {
+		m.handleEmojiPanel(msg.String(), msg.Runes)
+		return m, nil
+	}
+	if m.emojiSug != nil && m.handleEmojiSuggestKey(msg.String()) {
+		m.resize()
+		return m, nil
+	}
 	if m.mention != nil && m.handleMentionKey(msg.String()) {
 		m.resize()
 		return m, nil
@@ -1097,6 +1138,9 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return next, cmd
 		}
 		m.selectAll = false // a key that keeps the text: just deselect
+	}
+	if msg.String() == "tab" && m.suggest != "" {
+		return m, m.acceptSuggestion()
 	}
 	switch msg.String() {
 	case "esc":
@@ -1123,9 +1167,15 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}[msg.String()]
 		m.compose, _ = m.compose.Update(k)
 		m.fitCompose()
-		return m, m.updateMentions()
+		m.updateEmoji()
+		return m, tea.Batch(m.updateMentions(), m.typedChanged())
 	case "ctrl+v":
 		return m, m.paste()
+	case "ctrl+e": // emoji panel
+		m.toggleEmojiPanel()
+		return m, nil
+	case "ctrl+s": // stickers & GIFs
+		return m, m.openStickers()
 	case "ctrl+x":
 		if m.editing != nil {
 			m.cancelEdit()
@@ -1154,7 +1204,7 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			text, jids := mentionsForSend(text, m.chosen)
 			a, chat, quoted := m.actions, m.current.JID, *m.replyTo
 			m.compose.SetValue("")
-			m.chosen, m.mention = nil, nil
+			m.chosen, m.mention, m.emojiSug = nil, nil, nil
 			m.cancelReply()
 			m.fitCompose()
 			m.vp.GotoBottom()
@@ -1167,10 +1217,14 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.notice, m.noticeErr = "sending files isn't available", true
 				return m, nil
 			}
-			cmd := m.sendAttachments(text)
+			cmd := m.sendAttachments(text, m.replyTo)
 			m.compose.SetValue("")
 			m.fitCompose()
 			m.clearAttachments()
+			if m.replyTo != nil {
+				m.cancelReply()
+				m.vp.GotoBottom()
+			}
 			m.notice, m.noticeErr = "Sending…", false
 			if n > 1 {
 				m.notice = fmt.Sprintf("Sending %d files…", n)
@@ -1182,7 +1236,7 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		text, jids := mentionsForSend(text, m.chosen)
 		m.compose.SetValue("")
-		m.chosen, m.mention = nil, nil
+		m.chosen, m.mention, m.emojiSug = nil, nil, nil
 		m.fitCompose()
 		m.vp.GotoBottom()
 		if (len(jids) > 0 || (isGroup(m.current.JID) && messages.HasMentionAll(text))) && m.mentioner != nil {
@@ -1197,9 +1251,10 @@ func (m Model) handleInsert(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.growCompose()
 	m.compose, cmd = m.compose.Update(msg)
 	m.fitCompose()
+	m.updateEmoji()
 	load := m.updateMentions()
 	m.resize()
-	return m, tea.Batch(cmd, load)
+	return m, tea.Batch(cmd, load, m.typedChanged())
 }
 
 func (m Model) handleCommand(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1459,4 +1514,14 @@ func (m *Model) openArchiveFromChat() {
 		m.exitVisual()
 	}
 	m.toggleArchive() // also focuses the list
+}
+
+// insertByTime adds msg after every message not newer than it: usually at
+// the end, but one delayed in delivery (a retry) goes where it was sent.
+func insertByTime(msgs []messages.Message, msg messages.Message) []messages.Message {
+	i := len(msgs)
+	for i > 0 && msgs[i-1].Timestamp > msg.Timestamp {
+		i--
+	}
+	return slices.Insert(msgs, i, msg)
 }

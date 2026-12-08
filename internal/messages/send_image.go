@@ -30,9 +30,10 @@ const (
 )
 
 // SendImage sends an image (any common format; it's re-encoded as JPEG, as
-// WhatsApp expects) with an optional caption. It blocks while uploading, so
-// call it off the UI loop. Safe to call from any goroutine.
-func (sm *SessionManager) SendImage(ctx context.Context, chat string, data []byte, caption string) error {
+// WhatsApp expects) with an optional caption, as a reply to quoted when it
+// isn't nil. It blocks while uploading, so call it off the UI loop. Safe to
+// call from any goroutine.
+func (sm *SessionManager) SendImage(ctx context.Context, chat string, data []byte, caption string, quoted *Message) error {
 	client := sm.getClient()
 	if client == nil || !client.IsConnected() || client.Store.ID == nil {
 		return errors.New("not connected to WhatsApp")
@@ -68,6 +69,11 @@ func (sm *SessionManager) SendImage(ctx context.Context, chat string, data []byt
 	if caption != "" {
 		im.Caption = proto.String(caption)
 	}
+	if quoted != nil {
+		if im.ContextInfo, err = sm.replyContext(chat, *quoted); err != nil {
+			return err
+		}
+	}
 	msg := &waE2E.Message{ImageMessage: im}
 	id := client.GenerateMessageID()
 	if dir, err := cacheDir("media"); err == nil {
@@ -75,11 +81,13 @@ func (sm *SessionManager) SendImage(ctx context.Context, chat string, data []byt
 	}
 	text, preview := extractMessageContent(msg)
 	mediaType, media := extractMedia(msg)
-	sm.storeSent(Message{
+	stored := Message{
 		Id: id, ChatId: jid.String(), FromMe: true, Timestamp: uint64(time.Now().Unix()),
 		Text: text, ContactId: client.Store.ID.ToNonAD().String(), ContactName: "Me", ContactShort: "Me",
 		MediaType: mediaType, Media: media, Status: StatusPending,
-	}, preview)
+	}
+	quoteOf(&stored, msg)
+	sm.storeSent(stored, preview)
 	fail := func(err error) error {
 		_ = sm.db.SetStatus(id, StatusFailed)
 		sm.scheduleChatRefresh(jid.String())
@@ -146,9 +154,10 @@ func flatten(img image.Image) *image.RGBA {
 const maxDocumentSize = 100 << 20
 
 // SendDocument sends a file as a WhatsApp document, with an optional
-// caption. Like SendImage it shows as "sending" right away and stays in the
-// chat as "not sent" if it fails. Safe to call from any goroutine.
-func (sm *SessionManager) SendDocument(ctx context.Context, chat, path, caption string) error {
+// caption, as a reply to quoted when it isn't nil. Like SendImage it shows as
+// "sending" right away and stays in the chat as "not sent" if it fails. Safe
+// to call from any goroutine.
+func (sm *SessionManager) SendDocument(ctx context.Context, chat, path, caption string, quoted *Message) error {
 	client := sm.getClient()
 	if client == nil || client.Store.ID == nil {
 		return errors.New("not connected to WhatsApp")
@@ -180,6 +189,11 @@ func (sm *SessionManager) SendDocument(ctx context.Context, chat, path, caption 
 	if caption != "" {
 		doc.Caption = proto.String(caption)
 	}
+	if quoted != nil {
+		if doc.ContextInfo, err = sm.replyContext(chat, *quoted); err != nil {
+			return err
+		}
+	}
 	msg := &waE2E.Message{DocumentMessage: doc}
 
 	id := client.GenerateMessageID()
@@ -191,11 +205,13 @@ func (sm *SessionManager) SendDocument(ctx context.Context, chat, path, caption 
 		text += "\n" + caption
 	}
 	mediaType, media := extractMedia(msg)
-	sm.storeSent(Message{
+	stored := Message{
 		Id: id, ChatId: jid.String(), FromMe: true, Timestamp: uint64(time.Now().Unix()),
 		Text: text, ContactId: client.Store.ID.ToNonAD().String(), ContactName: "Me", ContactShort: "Me",
 		MediaType: mediaType, Media: media, Status: StatusPending,
-	}, preview)
+	}
+	quoteOf(&stored, msg)
+	sm.storeSent(stored, preview)
 	fail := func(err error) error {
 		_ = sm.db.SetStatus(id, StatusFailed)
 		sm.scheduleChatRefresh(jid.String())

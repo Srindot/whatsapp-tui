@@ -1,83 +1,114 @@
+<div align="center">
+
+<img src="assets/whatsapp-tui.svg" width="88" alt="">
+
 # whatsapp-tui
 
-A vim-style WhatsApp client for the terminal: modal keys, inline images,
-animated stickers and GIFs, replies, reactions, search and file sending, in
-Rosé Pine colours. Built on [whatsmeow](https://github.com/tulir/whatsmeow).
+**WhatsApp in your terminal, with vim keys.**
 
-## Install
+Photos, stickers, replies, reactions, polls and search, in Rosé Pine colours.
 
-You need **Go 1.21+** (it fetches the right toolchain itself) and a **C
-compiler** (for SQLite).
+![A group chat with a photo and reactions](assets/screenshots/chat.png)
+
+</div>
+
+## Features
+
+- **Vim-style keys**: normal, insert and visual modes, `j`/`k`, `gg`/`G`, `/` to search, `:q` to quit
+- **Images in the terminal**: photos, profile pictures, animated stickers and GIFs (sharpest in [kitty](https://sw.kovidgoyal.net/kitty/))
+- **Everything you do to a message**: reply, react, edit, forward, copy, save and delete
+- **Polls**: see the results live and vote
+- **Send files**: attach photos and documents, paste screenshots, drag and drop, and send stickers and GIFs
+- **Search**: one chat's whole history, or every chat at once
+- **Emoji**: type `:cry` for 😢 (the names GitHub and Slack use), or `ctrl+e` for a searchable emoji panel
+- **Mentions**: `@name` in groups, with a jump to messages that mention you
+- **Read receipts**: ticks for sent, delivered and read; chats you read here are marked read on your phone
+- **Notifications** for new messages, one per message
+- **Optional local AI** with [Ollama](https://ollama.com): suggestions as you type, and reply drafts. Runs on your machine only.
+
+| Your chats | Polls | Replies |
+|---|---|---|
+| ![Chat list](assets/screenshots/chats.png) | ![Voting on a poll](assets/screenshots/poll.png) | ![Writing a reply](assets/screenshots/reply.png) |
+
+## Installation
+
+You need **Go** and a **C compiler** (for SQLite).
 
 ```bash
 git clone https://github.com/Srindot/whatsapp-tui
 cd whatsapp-tui
-make install            # installs to ~/.local/bin + a launcher entry (rofi, app menus)
-whatsapp-tui            # scan the QR code: WhatsApp → Settings → Linked devices
+make install
 ```
 
-`~/.local/bin` needs to be on your `PATH` (`make install` tells you if it
-isn't). For all users: `sudo make install PREFIX=/usr/local`. Or
-`go install github.com/Srindot/whatsapp-tui@latest` (into `~/go/bin`).
+This puts `whatsapp-tui` in `~/.local/bin` and adds **WhatsApp TUI** to your app menu and rofi.
+Remove it with `make uninstall`.
 
-### Dependencies
+<details>
+<summary>Packages for your system</summary>
 
-| Package | Needed for | |
+| Package | What for | |
 |---|---|---|
-| Go, gcc/clang | building | required |
-| [kitty](https://sw.kovidgoyal.net/kitty/) (or another kitty-graphics terminal) | sharp images, animations, profile pictures | recommended; other terminals get block-character images |
-| [yazi](https://yazi-rs.github.io) | attaching files (`a`) | optional |
-| ffmpeg | making stickers/GIFs, playing GIFs | optional |
-| mpv | playing videos (`space` in visual mode) | optional; otherwise your default player |
-| wl-clipboard | clipboard on Wayland (X11 works without it) | optional |
+| Go, gcc | building | required |
+| kitty | sharp images and animations | recommended (other terminals show block-character images) |
+| ffmpeg | GIFs and making stickers | optional |
+| mpv | playing videos | optional |
+| yazi | picking files to attach | optional |
+| wl-clipboard | clipboard on Wayland | optional |
 
-**Debian / Ubuntu**
 ```bash
+# Debian / Ubuntu
 sudo apt install golang gcc ffmpeg mpv wl-clipboard
-# yazi: https://yazi-rs.github.io/docs/installation
-```
-
-**Arch**
-```bash
+# Arch
 sudo pacman -S go gcc ffmpeg mpv yazi wl-clipboard
+# Fedora
+sudo dnf install golang gcc ffmpeg-free wl-clipboard
+# macOS
+xcode-select --install && brew install go ffmpeg mpv yazi
 ```
 
-**Fedora**
+Windows: use WSL with the Ubuntu line.
+
+</details>
+
+Want to look around first? `make demo` opens the app on made-up chats, without logging in.
+
+## Usage
+
 ```bash
-sudo dnf install golang gcc ffmpeg-free wl-clipboard   # yazi: see its docs
+whatsapp-tui
 ```
 
-**macOS**
-```bash
-xcode-select --install          # C compiler
-brew install go ffmpeg mpv yazi
-```
-Pasting images from the clipboard isn't supported on macOS yet.
+The first time, scan the QR code on your phone: **WhatsApp → Settings → Linked devices → Link a device**.
+Your chats then load in the background.
 
-**Windows**: use WSL with the Ubuntu steps above (images fall back to block
-characters outside kitty). Native Windows is untested.
+| Key | What it does |
+|---|---|
+| `j` `k` | move down / up |
+| `enter` | open a chat |
+| `i` | write a message · `enter` sends · `esc` stops writing |
+| `v` | select messages, then: `enter` reply · `r` react · `e` edit · `f` forward · `y` copy · `d` delete · `space` view / vote |
+| `a` | attach a file |
+| `s` · `ctrl+s` | stickers and GIFs (`ctrl+s` works while typing) |
+| `ctrl+e` · `:cry` | emoji panel · emoji by name while typing |
+| `/` · `S` | search this chat · search all chats |
+| `backspace` | back to the chat list |
+| `?` | every key |
+| `:q` | quit |
 
-## Use
+![The help screen](assets/screenshots/help.png)
 
-The full guide is in [USAGE.md](USAGE.md); press `?` in the app for every key. The basics: `j`/`k` move, `enter` opens a
-chat, `i` writes, `esc` goes back to normal mode, `v` selects messages
-(`enter` reply, `r` react, `e` edit, `f` forward, `y` copy, `s` save, `d` delete), `/` searches,
-`S` searches all chats, `:q` quits.
+The full guide is in [USAGE.md](USAGE.md). Settings live in `~/.config/whatsapp-tui/config.ini`.
 
-**kitty:** so `shift+enter` makes a new line and `ctrl+v` pastes images, add
-to `kitty.conf` (only affects whatsapp-tui):
+**kitty users:** add these two lines to `kitty.conf` so `shift+enter` makes a new line and `ctrl+v` pastes images:
 
 ```conf
 map --when-focus-on var:whatsapp_tui shift+enter send_text all \x1b\r
 map --when-focus-on var:whatsapp_tui ctrl+v
 ```
 
-Settings live in `~/.config/whatsapp-tui/config.ini` (on macOS:
-`~/Library/Application Support/whatsapp-tui/`): theme, images, mouse,
-download folder. `--debug` writes logs to `~/.cache/whatsapp-tui/debug.log`.
-
 ## Credits
 
-Based on [whatscli](https://github.com/normen/whatscli) (MIT). Colours by
-[Rosé Pine](https://rosepinetheme.com) (MIT). Unofficial client: using it may
-break WhatsApp's terms of service.
+Built on [whatsmeow](https://github.com/tulir/whatsmeow), and started from [whatscli](https://github.com/normen/whatscli) (MIT).
+Colours by [Rosé Pine](https://rosepinetheme.com).
+
+This is an unofficial client, and using it may break WhatsApp's terms of service.

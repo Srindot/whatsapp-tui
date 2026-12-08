@@ -19,6 +19,17 @@ type IniFile struct {
 	*Keymap
 	*Ui
 	*Colors
+	*Ai
+}
+
+// Ai configures the local model (Ollama) used for typing suggestions and
+// reply drafts.
+type Ai struct {
+	Enabled    bool
+	Url        string
+	Model      string // typing suggestions: small and quick
+	DraftModel string // reply drafts: bigger writes better; "" uses Model
+	Complete   bool   // grey suggestions while typing (tab accepts)
 }
 
 type General struct {
@@ -138,6 +149,13 @@ var Config = IniFile{
 		Positive:        "green",
 		Negative:        "red",
 	},
+	&Ai{
+		Enabled:    true,
+		Url:        "http://127.0.0.1:11434",
+		Model:      "qwen2.5:3b",
+		DraftModel: "qwen2.5:7b",
+		Complete:   true,
+	},
 }
 
 func InitConfig() error {
@@ -159,6 +177,9 @@ func InitConfig() error {
 			}
 			if section, err := cfg.GetSection("colors"); err == nil {
 				section.MapTo(&Config.Colors)
+			}
+			if section, err := cfg.GetSection("ai"); err == nil {
+				section.MapTo(&Config.Ai)
 			}
 		} else {
 			cfg = ini.Empty()

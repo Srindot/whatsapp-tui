@@ -108,3 +108,18 @@ func TestCtrlANoLongerAttaches(t *testing.T) {
 		t.Fatalf("ctrl+a still tries to attach (notice %q)", m.notice)
 	}
 }
+
+func TestSelectAllIsVisible(t *testing.T) {
+	m := pasteModel(t, fakeClip{}, &fakeSender{})
+	m, _ = keys(t, m, "h", "i")
+	m, _ = press(t, m, tea.KeyCtrlA)
+	if !strings.Contains(stripANSI(m.View()), "all selected · type to replace") {
+		t.Fatal("no hint that everything is selected")
+	}
+	// not the see-through highlight colour: kitty draws that faintly
+	for _, c := range fillColors(pal) {
+		if pal.Iris == c {
+			t.Fatalf("selection colour %v is made see-through", c)
+		}
+	}
+}

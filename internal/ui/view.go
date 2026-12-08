@@ -43,7 +43,7 @@ func (m Model) rightWidth() int {
 
 func (m *Model) resize() {
 	m.vp.Width = m.rightWidth()
-	m.vp.Height = m.mainHeight() - headerRows - (m.compose.Height() + 2) - m.attachRows() - m.replyRows() - m.mentionPickerRows()
+	m.vp.Height = m.mainHeight() - headerRows - (m.compose.Height() + 2) - m.attachRows() - m.replyRows() - m.mentionPickerRows() - m.emojiSuggestRows() - m.emojiPanelRows() - m.voteRows()
 	if m.vp.Height < 1 {
 		m.vp.Height = 1
 	}
@@ -230,12 +230,15 @@ func (m Model) statusLineWith(badge string) string {
 }
 
 // visualHint lists the visual-mode actions.
-const visualHint = "j/k gg/G move · g original · enter reply · p private · r react · e edit · f forward · space view · y copy · s save · d delete · o open · esc"
+const visualHint = "j/k gg/G move · g original · enter reply · a AI draft · p private · r react · e edit · f forward · space view/vote · y copy · s save · S save as · d delete · o open · esc"
 
 func (m Model) renderCommandLine() string {
 	switch {
 	case m.confirm != nil:
 		return m.renderConfirm()
+	case m.selectAll && m.mode == modeInsert && m.notice == "":
+		return styleDim.Render(ansi.Truncate(
+			"all selected · type to replace · backspace delete · ctrl+c copy · ctrl+x cut · esc deselect", m.width, "…"))
 	case m.stk != nil && m.notice == "":
 		hint := "hjkl move · tab stickers/GIFs · enter send · n new from a file · esc close"
 		if m.stk.tab == tabStickers {
@@ -260,10 +263,14 @@ func (m Model) renderCommandLine() string {
 		}
 		return m.cmdlineCompact() + styleDim.Render(fmt.Sprintf(
 			"  %d/%d · ctrl+n older · ctrl+p newer · enter select (then n/N)", s.pos+1, len(s.matches)))
-	case m.search != nil && m.notice == "" && !m.picker:
+	case m.search != nil && m.notice == "" && !m.picker && m.saveAs == nil:
 		return m.searchStatus()
 	case m.mode == modeVisual && m.picker:
 		return m.renderPicker()
+	case m.saveAs != nil:
+		return m.cmdlineCompact() + styleDim.Render("  enter save · esc cancel · a folder keeps the name")
+	case m.mode == modeVisual && m.gist:
+		return m.renderGist()
 	case m.mode == modeVisual && m.notice == "":
 		return styleDim.Render(ansi.Truncate(visualHint, m.width, "…"))
 	case m.notice != "" && m.noticeErr:

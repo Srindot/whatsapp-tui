@@ -37,14 +37,16 @@ func (m Model) handleSelectAll(msg tea.KeyMsg) (_ tea.Model, _ tea.Cmd, done boo
 func (m *Model) clearCompose() {
 	m.selectAll = false
 	m.compose.SetValue("")
-	m.chosen, m.mention = nil, nil
+	m.chosen, m.mention, m.emojiSug = nil, nil, nil
 	m.fitCompose()
 }
 
 // renderSelectedCompose draws the input with all its text highlighted (the
 // textarea can't show a selection itself).
 func (m Model) renderSelectedCompose() string {
-	sel := lipgloss.NewStyle().Background(colorSelBg).Foreground(pal.Text)
+	// a solid, bright colour: the usual highlight is drawn see-through over
+	// a transparent kitty window and the selection was barely visible
+	sel := lipgloss.NewStyle().Background(pal.Iris).Foreground(pal.Base)
 	lines := strings.Split(m.compose.Value(), "\n")
 	out := make([]string, len(lines))
 	for i, l := range lines {

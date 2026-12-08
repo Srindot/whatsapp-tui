@@ -32,6 +32,7 @@ type Actions interface {
 	ChatName(ctx context.Context, jid string) string
 	ResendMessage(ctx context.Context, msgID string) error
 	EditMessage(ctx context.Context, m messages.Message, text string, mentions []string) error
+	VotePoll(ctx context.Context, m messages.Message, choice []string) error
 }
 
 // quickReactions are offered by number in the reaction picker.
@@ -109,6 +110,14 @@ func (m Model) lowestVisible() int {
 func (m *Model) exitVisual() {
 	m.mode = modeNormal
 	m.picker = false
+	m.closeSaveAs()
+	if m.gist {
+		m.closeGist()
+	}
+	if m.vote != nil {
+		m.vote = nil
+		m.resize()
+	}
 	m.refreshMessages(false)
 }
 
@@ -163,8 +172,17 @@ func (m Model) senderName(msg messages.Message) string {
 
 func (m Model) handleVisual(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if m.vote != nil {
+		return m.handleVote(msg)
+	}
+	if m.gist {
+		return m.handleGist(msg)
+	}
 	if m.picker {
 		return m.handlePicker(msg)
+	}
+	if m.saveAs != nil {
+		return m.handleSaveAs(msg)
 	}
 	if m.pendingG {
 		m.pendingG = false
@@ -221,17 +239,24 @@ func (m Model) handleVisual(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.cmdline.Focus()
 	case "e":
 		return m.startEdit(sel)
+	case "a":
+		return m.askGist(sel)
 	case "f":
 		return m, m.openForward(sel)
 	case "y":
 		return m, m.copyMessage(sel)
 	case "s":
 		return m, m.downloadMessage(sel)
+	case "S":
+		return m.askSaveAs(sel)
 	case "d":
 		m.askDeleteMessage(sel)
 	case "o":
 		return m, m.openMessage(sel)
 	case " ", "space":
+		if sel.Poll != nil {
+			return m.openVote(sel)
+		}
 		return m, m.viewMedia(sel)
 	case "R":
 		if !sel.FromMe || sel.Status != messages.StatusFailed {
@@ -325,13 +350,22 @@ func (m *Model) selectAt(i int) {
 
 // ---------- reply ----------
 
+// startReply opens the input to reply to sel, keeping sel on screen so you
+// can see what you're answering.
 func (m Model) startReply(sel messages.Message) (tea.Model, tea.Cmd) {
 	m.replyTo = &sel
 	m.mode = modeInsert
 	m.picker = false
-	m.refreshMessages(false)
 	m.resize()
+	m.refreshMessages(false)
 	m.vp.GotoBottom()
+	for i, x := range m.msgs {
+		if x.Id == sel.Id {
+			m.sel = i
+			m.scrollToSelection()
+			break
+		}
+	}
 	return m, m.compose.Focus()
 }
 
@@ -463,7 +497,7 @@ func (m Model) startEdit(sel messages.Message) (tea.Model, tea.Cmd) {
 // cancelEdit drops the edit and puts back what you were typing before.
 func (m *Model) cancelEdit() {
 	m.editing = nil
-	m.chosen, m.mention = nil, nil
+	m.chosen, m.mention, m.emojiSug = nil, nil, nil
 	m.compose.SetValue(m.draft)
 	m.draft = ""
 	m.fitCompose()
@@ -479,7 +513,7 @@ func (m Model) saveEdit(text string) (tea.Model, tea.Cmd) {
 	}
 	text, jids := mentionsForSend(text, m.chosen)
 	m.editing = nil
-	m.chosen, m.mention = nil, nil
+	m.chosen, m.mention, m.emojiSug = nil, nil, nil
 	m.compose.SetValue(m.draft)
 	m.draft = ""
 	m.fitCompose()
@@ -496,6 +530,7 @@ func (m Model) saveEdit(text string) (tea.Model, tea.Cmd) {
 func (m *Model) cancelReply() {
 	m.replyTo = nil
 	m.resize()
+	m.refreshMessages(false)
 }
 
 // ---------- reactions ----------

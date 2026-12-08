@@ -67,18 +67,28 @@ type fakeSender struct {
 	err     error
 	images  int      // SendImage calls
 	docs    []string // "path|caption"
+	quoted  []string // per call: id of the message replied to, or ""
 }
 
-func (s *fakeSender) SendDocument(_ context.Context, chat, path, caption string) error {
+func quotedID(q *messages.Message) string {
+	if q == nil {
+		return ""
+	}
+	return q.Id
+}
+
+func (s *fakeSender) SendDocument(_ context.Context, chat, path, caption string, q *messages.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.quoted = append(s.quoted, quotedID(q))
 	s.docs = append(s.docs, path+"|"+caption)
 	return s.err
 }
 
-func (s *fakeSender) SendImage(_ context.Context, chat string, data []byte, caption string) error {
+func (s *fakeSender) SendImage(_ context.Context, chat string, data []byte, caption string, q *messages.Message) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.quoted = append(s.quoted, quotedID(q))
 	s.chat, s.data, s.caption = chat, data, caption
 	s.images++
 	return s.err
@@ -315,5 +325,33 @@ func TestAKeyAttachesInsteadOfInsert(t *testing.T) {
 	m, _ = keys(t, m, "i")
 	if m.mode != modeInsert {
 		t.Fatal("i should still start insert mode")
+	}
+}
+
+func TestReplyWithAttachments(t *testing.T) {
+	dir := t.TempDir()
+	img := writeFile(t, dir, "sunset.png", screenshot(t))
+	pdf := writeFile(t, dir, "report.pdf", []byte("%PDF-1.4 fake"))
+	s := &fakeSender{}
+	m := pasteModel(t, fakeClip{}, s)
+	m.replyTo = &messages.Message{Id: "Q1", ChatId: "333@s.whatsapp.net", Text: "send me the pics"}
+	m.resize()
+
+	next, cmd := m.Update(pickedFilesMsg{paths: []string{img, pdf}})
+	m = drain(t, next.(Model), cmd)
+	if m.replyTo == nil {
+		t.Fatal("attaching dropped the reply")
+	}
+	m, _ = keys(t, m, "h", "e", "r", "e")
+	m, cmd = press(t, m, tea.KeyEnter)
+	if m.replyTo != nil {
+		t.Fatal("reply bar still open after sending")
+	}
+	drain(t, m, cmd)
+	if len(s.quoted) != 2 || s.quoted[0] != "Q1" || s.quoted[1] != "" {
+		t.Fatalf("quoted per send = %q, want the reply on the first file only", s.quoted)
+	}
+	if s.caption != "here" {
+		t.Fatalf("caption = %q", s.caption)
 	}
 }

@@ -37,6 +37,7 @@ var tagLabels = []struct{ tag, label string }{
 	{"[CONTACT]", "👤"},
 	{"[LOCATION]", "📍"},
 	{"[REACTION]", "Reacted"},
+	{"[POLL]", "📊 Poll:"},
 }
 
 // splitTag returns the leading media tag of text (if any) and the rest.
@@ -137,6 +138,15 @@ func (m Model) renderChatPane(width, height int) string {
 	if m.mention != nil {
 		parts = append(parts, m.renderMentionPicker(width))
 	}
+	if m.emojiSug != nil {
+		parts = append(parts, m.renderEmojiSuggest(width))
+	}
+	if m.emojiPan != nil {
+		parts = append(parts, m.renderEmojiPanel(width))
+	}
+	if m.vote != nil {
+		parts = append(parts, m.renderVotePanel(width))
+	}
 	parts = append(parts, m.renderCompose(width))
 	return lipgloss.NewStyle().Width(width).Height(height).MaxHeight(height).Render(strings.Join(parts, "\n"))
 }
@@ -151,6 +161,10 @@ func (m Model) renderCompose(width int) string {
 	view := m.compose.View()
 	if m.selectAll {
 		view = m.renderSelectedCompose()
+	} else if m.mode == modeInsert {
+		if v, ok := m.renderSuggestCompose(); ok {
+			view = v
+		}
 	}
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).BorderForeground(border).
@@ -207,7 +221,8 @@ func (m Model) renderMessages(width int) (string, []msgSpan) {
 			add(lipgloss.PlaceHorizontal(width, lipgloss.Center, line))
 		}
 		start := lines
-		selected := m.mode == modeVisual && i == m.sel
+		// the message being replied to stays marked while you write
+		selected := (m.mode == modeVisual && i == m.sel) || (m.replyTo != nil && msg.Id == m.replyTo.Id)
 		add(m.renderBubble(msg, group && sender != lastSender, selected, maxInner, width, t))
 		spans = append(spans, msgSpan{idx: i, id: msg.Id, start: start, end: lines - 1})
 		lastSender = sender
@@ -343,6 +358,10 @@ func (m Model) renderBubble(msg messages.Message, showSender, selected bool, max
 			}
 			text = strings.TrimSpace("▶ Video" + dur + "  " + text)
 		}
+	}
+	if msg.Poll != nil {
+		lines = append(lines, pollBlock(msg.Poll, maxInner)...)
+		text = ""
 	}
 	if isDeletedNote(msg) {
 		lines = append(lines, styleMuted.Italic(true).Render(msg.Text))

@@ -82,11 +82,15 @@ func (p *stickerPicker) cell() (cols, rows int) {
 	return stickerCellCols, stickerCellRows
 }
 
-// grid returns how many items fit per row and how many rows are visible.
+// stickerGrid returns how many items fit per row and how many rows are
+// visible. A row must fit the screen exactly: a wider one wraps, which tears
+// the pictures into strips.
 func (m Model) stickerGrid() (perRow, rows int) {
 	cols, cellRows := m.stk.cell()
-	perRow = max((m.width-2)/(cols+gridGap), 1)
-	rows = max((m.mainHeight()-headerRows-3)/(cellRows+2), 1) // +caption +gap
+	// a row: 1 cell of padding, then items (frame included) with gaps between
+	perRow = max((m.width-1+gridGap)/(cols+2+gridGap), 1)
+	// each row: a blank line, then the item and its frame
+	rows = max((m.mainHeight()-headerRows)/(cellRows+3), 1)
 	return perRow, rows
 }
 
@@ -236,12 +240,16 @@ func (m Model) renderStickers(width, height int) string {
 			if i >= len(items) {
 				break
 			}
-			cells = append(cells, m.stickerCell(items[i], cols, cellRows, i == p.cursor[p.tab]), strings.Repeat(" ", gridGap))
+			if c > 0 {
+				cells = append(cells, strings.Repeat(" ", gridGap))
+			}
+			cells = append(cells, m.stickerCell(items[i], cols, cellRows, i == p.cursor[p.tab]))
 		}
 		// pad the whole row (not just its first line) so cells stay aligned
 		b.WriteString("\n\n" + lipgloss.NewStyle().PaddingLeft(1).Render(lipgloss.JoinHorizontal(lipgloss.Top, cells...)))
 	}
-	return lipgloss.NewStyle().Width(width).Height(height).MaxHeight(height).Render(b.String())
+	// clip rather than wrap (on a screen too narrow for even one item)
+	return lipgloss.NewStyle().MaxWidth(width).Height(height).MaxHeight(height).Render(b.String())
 }
 
 // stickerCell draws one item with a frame when selected.

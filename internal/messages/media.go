@@ -52,6 +52,8 @@ func extractMedia(msg *waE2E.Message) (string, []byte) {
 		typ, m = MediaDoc, &waE2E.Message{DocumentMessage: msg.GetDocumentMessage()}
 	case msg.GetAudioMessage() != nil:
 		typ, m = MediaAudio, &waE2E.Message{AudioMessage: msg.GetAudioMessage()}
+	case pollCreation(msg) != nil:
+		typ, m = MediaPoll, pollOnly(msg)
 	default:
 		return "", nil
 	}
@@ -154,9 +156,12 @@ func (sm *SessionManager) DownloadMedia(ctx context.Context, msgID string) (stri
 		return "", errors.New("not connected")
 	}
 
-	defer acquire(sm.mediaSem)()
-
+	release := acquire(sm.mediaSem)
 	data, err := client.DownloadAny(ctx, &pm)
+	release()
+	if expiredMedia(err) {
+		data, err = sm.retryMedia(ctx, client, msg, &pm)
+	}
 	if err != nil {
 		return "", fmt.Errorf("download media: %w", err)
 	}

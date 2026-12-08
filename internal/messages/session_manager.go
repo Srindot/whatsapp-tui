@@ -39,15 +39,17 @@ type SessionManager struct {
 	mu              sync.RWMutex
 	priorityQueue   PriorityQueue
 	convByJID       map[string]*Conversation
-	debug           bool            // T-2: enable verbose WhatsApp protocol logging
-	backfilled      map[string]bool // chats whose history was requested this session
-	mediaSem        chan struct{}   // limits concurrent media downloads
-	avatarSem       chan struct{}   // limits concurrent profile picture fetches
-	logOut          io.Writer       // debug log destination (see SetLogWriter)
-	contactsSynced  bool            // contact names re-synced this session
-	nameTimer       *time.Timer     // pending debounced name refresh
-	listTimer       *time.Timer     // pending debounced chat list push
-	refreshTimer    *time.Timer     // pending debounced open-chat refresh
+	debug           bool              // T-2: enable verbose WhatsApp protocol logging
+	backfilled      map[string]bool   // chats whose history was requested this session
+	mediaSem        chan struct{}     // limits concurrent media downloads
+	avatarSem       chan struct{}     // limits concurrent profile picture fetches
+	logOut          io.Writer         // debug log destination (see SetLogWriter)
+	contactsSynced  bool              // contact names re-synced this session
+	nameTimer       *time.Timer       // pending debounced name refresh
+	listTimer       *time.Timer       // pending debounced chat list push
+	refreshTimer    *time.Timer       // pending debounced open-chat refresh
+	notifier        notifier          // desktop notifications, de-duplicated
+	groupNames      map[string]string // group JID -> name, so messages don't ask the server each time
 }
 
 // initialize the SessionManager

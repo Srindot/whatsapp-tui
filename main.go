@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Srindot/whatsapp-tui/internal/ai"
 	"github.com/Srindot/whatsapp-tui/internal/config"
 	"github.com/Srindot/whatsapp-tui/internal/messages"
 	"github.com/Srindot/whatsapp-tui/internal/termimg"
@@ -82,6 +84,18 @@ func run() error {
 		Mentioner:       sm,
 		Pictures:        sm,
 		Deleter:         sm,
+		RecentEmoji:     filepath.Join(config.GetCacheDir(), "recent-emoji.json"),
+	}
+	if config.Config.Ai.Enabled && config.Config.Ai.Model != "" {
+		assistant := ai.New(config.Config.Ai.Url, config.Config.Ai.Model)
+		assistant.DraftModel = config.Config.Ai.DraftModel
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			_ = assistant.Warm(ctx) // suggestions just don't show while it can't
+		}()
+		opts.Assistant = assistant
+		opts.CompleteTyping = config.Config.Ai.Complete
 	}
 	if opts.Images == termimg.ModeKitty {
 		kitty, err := termimg.NewKitty(os.Stdout)

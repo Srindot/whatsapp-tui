@@ -59,7 +59,7 @@ type Message struct {
 	FromMe       bool
 	Forwarded    bool
 	Text         string
-	MediaType    string // "", "image", "sticker", "gif", "video", "document" or "audio"
+	MediaType    string // "", "image", "sticker", "gif", "video", "document", "audio" or "poll"
 	Media        []byte // marshalled waE2E.Message holding the media (see media.go)
 
 	// Set when this message replies to another one.
@@ -74,6 +74,8 @@ type Message struct {
 	Edited bool // changed after sending ("edited" next to the time)
 
 	Mentions map[string]string // "@<number>" in Text -> display name; filled when loading
+
+	Poll *Poll // the poll and its votes when MediaType is MediaPoll; filled when loading
 }
 
 // Reaction is one person's emoji reaction to a message.

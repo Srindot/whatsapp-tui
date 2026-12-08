@@ -34,6 +34,8 @@ func contextInfo(msg *waE2E.Message) *waE2E.ContextInfo {
 		return msg.GetContactMessage().GetContextInfo()
 	case msg.GetLocationMessage() != nil:
 		return msg.GetLocationMessage().GetContextInfo()
+	case pollCreation(msg) != nil:
+		return pollCreation(msg).GetContextInfo()
 	}
 	return nil
 }
@@ -150,20 +152,11 @@ func (sm *SessionManager) SendReply(ctx context.Context, chat, text string, quot
 	if err != nil {
 		return fmt.Errorf("invalid JID: %w", err)
 	}
-	author, err := sm.senderJID(quoted)
+	ci, err := sm.replyContext(chat, quoted)
 	if err != nil {
 		return err
 	}
-	mentions = sm.expandMentions(ctx, chat, text, mentions)
-	ci := &waE2E.ContextInfo{
-		StanzaID:      proto.String(quoted.Id),
-		Participant:   proto.String(author.String()),
-		QuotedMessage: quotedProto(quoted),
-		MentionedJID:  mentions,
-	}
-	if quoted.ChatId != chat {
-		ci.RemoteJID = proto.String(quoted.ChatId)
-	}
+	ci.MentionedJID = sm.expandMentions(ctx, chat, text, mentions)
 	msg := &waE2E.Message{ExtendedTextMessage: &waE2E.ExtendedTextMessage{Text: proto.String(text), ContextInfo: ci}}
 	stored := Message{Text: text}
 	quoteOf(&stored, msg)
@@ -171,6 +164,23 @@ func (sm *SessionManager) SendReply(ctx context.Context, chat, text string, quot
 		return fmt.Errorf("send reply: %w", err)
 	}
 	return nil
+}
+
+// replyContext makes a message sent to chat a reply to quoted.
+func (sm *SessionManager) replyContext(chat string, quoted Message) (*waE2E.ContextInfo, error) {
+	author, err := sm.senderJID(quoted)
+	if err != nil {
+		return nil, err
+	}
+	ci := &waE2E.ContextInfo{
+		StanzaID:      proto.String(quoted.Id),
+		Participant:   proto.String(author.String()),
+		QuotedMessage: quotedProto(quoted),
+	}
+	if quoted.ChatId != chat {
+		ci.RemoteJID = proto.String(quoted.ChatId)
+	}
+	return ci, nil
 }
 
 // SendReaction reacts to m with emoji; an empty emoji removes the reaction.

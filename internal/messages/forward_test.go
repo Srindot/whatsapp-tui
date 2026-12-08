@@ -91,7 +91,7 @@ func TestSendDocumentOffline(t *testing.T) {
 	if err := os.WriteFile(path, []byte("%PDF-1.4"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := sm.SendDocument(context.Background(), testPN, path, "Q3 numbers"); err == nil {
+	if err := sm.SendDocument(context.Background(), testPN, path, "Q3 numbers", nil); err == nil {
 		t.Fatal("expected an error while offline")
 	}
 	msgs, _ := sm.db.GetLatestMessages(testPN, 5)
@@ -99,7 +99,7 @@ func TestSendDocumentOffline(t *testing.T) {
 		!strings.HasPrefix(msgs[0].Text, "[DOCUMENT] report.pdf") {
 		t.Fatalf("stored = %+v", msgs)
 	}
-	if err := sm.SendDocument(context.Background(), testPN, dir, ""); err == nil || !strings.Contains(err.Error(), "folder") {
+	if err := sm.SendDocument(context.Background(), testPN, dir, "", nil); err == nil || !strings.Contains(err.Error(), "folder") {
 		t.Fatalf("folder: %v", err)
 	}
 }
